@@ -4,11 +4,13 @@
 set -euo pipefail
 
 PRGNAM=personal-kernel-builder
-VERSION=${VERSION:-1.12}
+CWD=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# The same as VERSION= in the script (personal-kernel-builder --version): the tests
+# fail when they differ
+VERSION=${VERSION:-1.13}
 BUILD=${BUILD:-1}
 TAG=${TAG:-_pkb}
 PKGTYPE=${PKGTYPE:-txz}
-CWD=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 TMP=${TMP:-/tmp/pkb-slackbuild}
 PKG=$TMP/package-$PRGNAM
 OUTPUT=${OUTPUT:-/tmp}
@@ -32,7 +34,11 @@ install -Dm0644 "$CWD/$PRGNAM.bash-completion" \
 install -Dm0644 "$CWD/$PRGNAM.zsh-completion" "$PKG/usr/share/zsh/site-functions/_$PRGNAM"
 install -d -m0755 "$PKG/var/log/$PRGNAM" "$PKG/var/lib/$PRGNAM/installed"
 
+install -Dm0644 "$CWD/$PRGNAM.8" "$PKG/usr/man/man8/$PRGNAM.8"
+gzip -9 "$PKG/usr/man/man8/$PRGNAM.8"
+
 install -Dm0644 "$CWD/README.md" "$PKG/usr/doc/$PRGNAM-$VERSION/README.md"
+install -Dm0644 "$CWD/../CHANGELOG.md" "$PKG/usr/doc/$PRGNAM-$VERSION/CHANGELOG.md"
 install -Dm0644 "$CWD/$PRGNAM.SlackBuild" "$PKG/usr/doc/$PRGNAM-$VERSION/$PRGNAM.SlackBuild"
 
 install -Dm0644 "$CWD/slack-desc" "$PKG/install/slack-desc"

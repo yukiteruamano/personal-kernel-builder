@@ -90,7 +90,11 @@ make help       # every target
 ```
 
 `make lint` uses `shellcheck` from `PATH`; without it, `make lint
-SHELLCHECK="uvx --from shellcheck-py shellcheck"`. CI runs `make check` on every push.
+SHELLCHECK="uvx --from shellcheck-py shellcheck"`. On every push CI runs `make check`,
+builds and installs the package in a Slackware container, and builds the latest stable
+kernel from kernel.org with the tool (`tests/e2e.sh`).
+
+[CHANGELOG.md](CHANGELOG.md) lists the changes of each version.
 
 ## License
 

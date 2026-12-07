@@ -9,38 +9,45 @@
 # Commands (root needed where marked):
 #   init                 [root] create /etc/personal-kernel-builder: settings, Slackware's
 #                        default config (/boot/config) and personal config
-#   config olddefconfig  update personal.config for the installed sources
+#   config olddefconfig  update personal.config for the sources in use
 #   config menuconfig    edit personal.config interactively
-#   diff [TARGET]        personal.config against default (default), running, or a backup id
+#   diff [TARGET]        personal.config against default (default), running, an installed
+#                        release (/boot/config-RELEASE) or a backup id
 #   backup [list]        back up personal.config (kept: KEEP_BACKUPS), or list the backups
 #   restore ID           replace personal.config with backup ID (YYYYmmdd-HHMMSS, or a prefix)
 #   check                sources, config, tools, free space and GRUB settings (read-only)
 #   build                compile personal.config and stage it for install (not as root)
+#   clean                remove your build tree and staged build (not as root)
 #   install              [root] install the staged kernel and modules, make it GRUB's default
 #   uninstall RELEASE    [root] remove a registered personal kernel (never the running one)
 #   adopt RELEASE        [root] register a personal kernel installed by other means
 #   verify               check the running kernel: release, modules, battery charging
 #   status               sources, configs, built and installed kernels, GRUB default
+#   updates              say whether the sources are newer than the installed kernel
+#                        (with kernel.org sources it asks kernel.org; downloads nothing)
 #
 # Options:
 #   --name NAME          init: kernel name, releases end in -NAME (saved as NAME=)
 #   --builder USER       init: user who owns personal.config and builds (saved as BUILDER=;
 #                        default: the user who logged in before su)
 #   --config FILE        init: import FILE as personal.config
-#   --jobs N             build: parallel make jobs (default: JOBS=, 4)
-#   --upstream           config, check, build, status: use the latest stable kernel of
-#                        kernel.org (never an -rc) instead of /usr/src/linux; build and
-#                        config download it and verify its PGP signatures and SHA-256
-#                        (default: KERNEL_SOURCE=)
-#   --kernel-version V   like --upstream, but kernel.org's release V (7.3.8) instead of
-#                        the latest stable
-#   --initrd            install: create an initrd (root=UUID= works)
+#   --jobs N             build: parallel make jobs (default: JOBS=, one per CPU)
+#   --upstream           config, check, build, status, updates: use the latest stable
+#                        kernel of kernel.org (never an -rc) instead of /usr/src/linux;
+#                        config downloads it and verifies its PGP signatures and SHA-256,
+#                        build compiles the release config left (default: KERNEL_SOURCE=)
+#   --kernel-series S    like --upstream, but the latest release of series S (6.12), such
+#                        as a longterm one (default: KERNEL_SERIES=)
+#   --kernel-version V   like --upstream, but exactly kernel.org's release V (7.3.8)
+#   --initrd             install: create an initrd (root=UUID= works)
 #   --no-initrd          install: boot without initrd (needs GRUB_DISABLE_LINUX_UUID=true)
 #   --fix-grub-uuid      install: set GRUB_DISABLE_LINUX_UUID=true in /etc/default/grub
 #   --force              install: replace the running kernel (it cannot load modules
 #                        until you reboot)
-#   --keep N            uninstall: remove all registered kernels but the newest N
+#   --keep N             uninstall: remove all registered kernels but the newest N
+#   --all                clean: remove the kernel.org downloads too
 #   --dry-run            print what init, install, uninstall and adopt would change
+#   -V, --version        show the version
 #   -h, --help           show this help
 #
 # Settings: /etc/personal-kernel-builder/personal-kernel-builder.conf (KEY=VALUE).
@@ -48,11 +55,14 @@
 set -Eeuo pipefail
 
 PROG=personal-kernel-builder
+# The same as VERSION in the SlackBuild: the tests fail when they differ
+VERSION=1.13
 SCRIPT_DIR=$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")
-if [[ $SCRIPT_DIR == /usr/bin ]]; then
-	LIB_DIR=/usr/share/$PROG
-else
+# In the repository the libraries sit next to the script; installed, in <prefix>/share
+if [[ -f $SCRIPT_DIR/lib/common.sh ]]; then
 	LIB_DIR=$SCRIPT_DIR/lib
+else
+	LIB_DIR=${SCRIPT_DIR%/*}/share/$PROG
 fi
 # Builders are not root, and their PATH often lacks depmod and grub-mkconfig
 PATH=$PATH:/sbin:/usr/sbin
@@ -61,10 +71,14 @@ PATH=$PATH:/sbin:/usr/sbin
 source "$LIB_DIR/common.sh"
 # shellcheck source=lib/kconfig.sh
 source "$LIB_DIR/kconfig.sh"
+# shellcheck source=lib/personal.sh
+source "$LIB_DIR/personal.sh"
 # shellcheck source=lib/upstream.sh
 source "$LIB_DIR/upstream.sh"
 # shellcheck source=lib/build.sh
 source "$LIB_DIR/build.sh"
+# shellcheck source=lib/grub.sh
+source "$LIB_DIR/grub.sh"
 # shellcheck source=lib/install.sh
 source "$LIB_DIR/install.sh"
 # shellcheck source=lib/report.sh
@@ -77,7 +91,7 @@ usage() {
 }
 
 main() {
-	local command="" cli_name="" cli_builder="" cli_jobs="" cli_initrd="" cli_source=""
+	local command="" cli_name="" cli_builder="" cli_jobs="" cli_initrd="" cli_source="" cli_series=""
 	while (($#)); do
 		case $1 in
 		--name) cli_name=${2:?--name needs a name}; shift ;;
@@ -98,6 +112,14 @@ main() {
 			SOURCE_FLAGS+=" --kernel-version $2"
 			shift
 			;;
+		--kernel-series)
+			cli_series=${2:?--kernel-series needs a series}
+			cli_source=upstream
+			SOURCE_FLAGS+=" --kernel-series $2"
+			shift
+			;;
+		--all) CLEAN_ALL=yes ;;
+		-V | --version) echo "$PROG $VERSION"; exit 0 ;;
 		--initrd) cli_initrd=yes ;;
 		--no-initrd) cli_initrd=no ;;
 		--fix-grub-uuid) FIX_GRUB_UUID=yes ;;
@@ -117,20 +139,27 @@ main() {
 		shift
 	done
 	case $command in
-	init | config | diff | backup | restore | check | build | install | uninstall | adopt | verify | status) ;;
+	init | config | diff | backup | restore | check | build | clean | install | uninstall | adopt | verify | \
+		status | updates) ;;
 	"") usage >&2; die "no command given" ;;
 	*) die "unknown command: $command (see --help)" ;;
 	esac
 	[[ -z $cli_name || $command == init ]] || die "--name only applies to init (NAME= in $CONF_FILE)"
 	[[ -z $cli_builder || $command == init ]] || die "--builder only applies to init (BUILDER= in $CONF_FILE)"
 	[[ -z $IMPORT_CONFIG || $command == init ]] || die "--config only applies to init"
-	[[ -z $cli_source || $command == @(config|check|build|status) ]] ||
-		die "--upstream and --kernel-version only apply to config, check, build and status"
+	[[ -z $cli_source || $command == @(config|check|build|status|updates) ]] ||
+		die "--upstream, --kernel-series and --kernel-version only apply to config, check, build, status and updates"
+	[[ -z $cli_series || -z $KERNEL_VERSION ]] || die "--kernel-series and --kernel-version exclude each other"
+	[[ -z $KERNEL_VERSION || $command != updates ]] || die "--kernel-version does not apply to updates"
+	[[ $CLEAN_ALL == no || $command == clean ]] || die "--all only applies to clean"
 	load_conf
 	NAME=${cli_name:-$NAME}
 	BUILDER=${cli_builder:-$BUILDER}
 	JOBS=${cli_jobs:-$JOBS}
 	KERNEL_SOURCE=${cli_source:-$KERNEL_SOURCE}
+	KERNEL_SERIES=${cli_series:-$KERNEL_SERIES}
+	# An exact release follows no series
+	[[ -z $KERNEL_VERSION ]] || KERNEL_SERIES=""
 	USE_INITRD=${cli_initrd:-$USE_INITRD}
 	validate_settings
 	start_log "$command"

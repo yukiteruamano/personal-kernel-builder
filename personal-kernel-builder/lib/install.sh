@@ -28,6 +28,7 @@ cmd_install() {
 	fi
 	register_release "$release" installed
 	keep_build_log "$release"
+	save_grub_defaults
 	set_grub_top_level "$release"
 	update_grub "$release"
 	info "Installed $release as the default kernel. Reboot, then run '$PROG verify'."
@@ -109,36 +110,35 @@ modules_space_mb() {
 }
 
 # install_files RELEASE: modules into /lib/modules, kernel files into /boot. Everything
-# is copied under a temporary name and renamed at the end, so a copy that fails half way
-# (disk full) leaves what was installed untouched
+# is first copied under temporary names, and only when all of it is there is it renamed
+# into place: a copy that fails half way (disk full) leaves what was installed untouched
 install_files() {
 	local release=$1 file
 	owned_by_package "boot/vmlinuz-$release" && die "$BOOT_DIR/vmlinuz-$release belongs to a Slackware package"
 	[[ $release != "$(uname -r)" ]] || warn "replacing the modules of the running kernel: it cannot load modules until you reboot"
-	info "Installing modules into $MODULES_DIR/$release"
-	install_modules "$release"
-	run depmod -a "$release"
-	info "Installing kernel files into $BOOT_DIR"
+	local new=$MODULES_DIR/$release.pkb-new old=$MODULES_DIR/$release.pkb-old
+	info "Copying modules and kernel files next to $MODULES_DIR/$release and into $BOOT_DIR"
+	run rm -rf -- "$new" "$old"
+	run cp -dR --preserve=mode,timestamps -- "$SNAPSHOT/lib/modules/$release" "$new" ||
+		abort_install "$release" "could not copy the modules into $MODULES_DIR"
 	# Dot files: grub-mkconfig only lists vmlinuz-*
 	for file in vmlinuz System.map config; do
 		run cp --preserve=mode,timestamps -- "$SNAPSHOT/boot/$file-$release" "$BOOT_DIR/.$file-$release.pkb-new" ||
 			abort_install "$release" "could not copy $file-$release into $BOOT_DIR"
 	done
-	for file in vmlinuz System.map config; do
-		run mv -f -- "$BOOT_DIR/.$file-$release.pkb-new" "$BOOT_DIR/$file-$release"
-	done
-}
-
-# install_modules RELEASE: replace MODULES_DIR/RELEASE with the staged modules
-install_modules() {
-	local release=$1
-	local new=$MODULES_DIR/$release.pkb-new old=$MODULES_DIR/$release.pkb-old
-	run rm -rf -- "$new" "$old"
-	run cp -dR --preserve=mode,timestamps -- "$SNAPSHOT/lib/modules/$release" "$new" ||
-		abort_install "$release" "could not copy the modules into $MODULES_DIR"
+	info "Installing $release"
+	# Renames inside one filesystem: they need no space
 	[[ ! -e $MODULES_DIR/$release ]] || run mv -- "$MODULES_DIR/$release" "$old"
-	run mv -- "$new" "$MODULES_DIR/$release"
+	if ! run mv -- "$new" "$MODULES_DIR/$release"; then
+		[[ ! -e $old ]] || mv -- "$old" "$MODULES_DIR/$release"
+		abort_install "$release" "could not rename the modules in $MODULES_DIR"
+	fi
+	for file in vmlinuz System.map config; do
+		run mv -f -- "$BOOT_DIR/.$file-$release.pkb-new" "$BOOT_DIR/$file-$release" ||
+			die "could not rename $file-$release in $BOOT_DIR: $release is half installed, run '$PROG install' again"
+	done
 	run rm -rf -- "$old"
+	run depmod -a "$release"
 }
 
 # abort_install RELEASE MESSAGE: drop the temporary copies of a failed install and stop
@@ -194,83 +194,6 @@ keep_build_log() {
 	prune_old "$KEEP_LOGS" "$LOG_DIR/build-*.log"
 }
 
-# grub_setting NAME: value of NAME in /etc/default/grub, without quotes
-grub_setting() {
-	local value
-	value=$(sed -n "s/^$1=//p" "$GRUB_DEFAULTS" 2>/dev/null | tail -1 || true)
-	unquote "$value"
-}
-
-# grub_uuid_disabled: true if GRUB passes root=/dev/... instead of root=UUID=
-grub_uuid_disabled() {
-	[[ $(grub_setting GRUB_DISABLE_LINUX_UUID) == true ]]
-}
-
-# grub_preflight: make sure a failed boot can still reach Slackware's kernel, and that
-# booting without initrd gets a root= the kernel understands
-grub_preflight() {
-	local timeout
-	timeout=$(grub_setting GRUB_TIMEOUT)
-	[[ ${timeout:-5} =~ ^[0-9]+$ && ${timeout:-5} -ge $GRUB_MIN_TIMEOUT ]] ||
-		check_failed "GRUB_TIMEOUT=$timeout: set it to $GRUB_MIN_TIMEOUT or more in $GRUB_DEFAULTS to pick another kernel if this one fails"
-	[[ $(grub_setting GRUB_TIMEOUT_STYLE) != hidden ]] ||
-		warn "GRUB_TIMEOUT_STYLE=hidden: press Esc at boot to reach the menu"
-	local default
-	default=$(grub_setting GRUB_DEFAULT)
-	[[ -z $default || $default == 0 ]] ||
-		warn "GRUB_DEFAULT=$default: GRUB_TOP_LEVEL only makes the kernel the first entry"
-	if [[ $USE_INITRD == no && $FIX_GRUB_UUID == no ]] && ! grub_uuid_disabled; then
-		check_failed "no initrd: set GRUB_DISABLE_LINUX_UUID=true in $GRUB_DEFAULTS, or use --fix-grub-uuid or --initrd"
-	fi
-}
-
-# set_grub_setting NAME VALUE: replace NAME in /etc/default/grub, or drop it when VALUE is empty
-set_grub_setting() {
-	run sed -i "/^#\{0,1\}$1=/d" "$GRUB_DEFAULTS"
-	[[ -z $2 ]] || append_line "$1=\"$2\"" "$GRUB_DEFAULTS"
-}
-
-# set_grub_top_level RELEASE: make RELEASE the first entry, or restore GRUB's order if empty
-set_grub_top_level() {
-	backup_file "$GRUB_DEFAULTS"
-	if [[ $USE_INITRD == no && $FIX_GRUB_UUID == yes ]] && ! grub_uuid_disabled; then
-		info "Setting GRUB_DISABLE_LINUX_UUID=true in $GRUB_DEFAULTS"
-		set_grub_setting GRUB_DISABLE_LINUX_UUID true
-	fi
-	if [[ -n $1 ]]; then
-		info "Setting GRUB_TOP_LEVEL to $BOOT_DIR/vmlinuz-$1"
-		set_grub_setting GRUB_TOP_LEVEL "$BOOT_DIR/vmlinuz-$1"
-	else
-		info "Removing GRUB_TOP_LEVEL: GRUB picks the default kernel again"
-		set_grub_setting GRUB_TOP_LEVEL ""
-	fi
-}
-
-# grub_top_level_release: release GRUB_TOP_LEVEL points to, if any
-grub_top_level_release() {
-	local top
-	top=$(grub_setting GRUB_TOP_LEVEL)
-	[[ $top == "$BOOT_DIR"/vmlinuz-* ]] && echo "${top#"$BOOT_DIR"/vmlinuz-}"
-	return 0
-}
-
-# update_grub [RELEASE]: regenerate grub.cfg; check RELEASE is first and a fallback remains
-update_grub() {
-	info "Regenerating $GRUB_CFG"
-	backup_file "$GRUB_CFG"
-	run grub-mkconfig -o "$GRUB_CFG"
-	[[ $DRY_RUN == no ]] || return 0
-	local kernels first
-	kernels=$(grep -E '^[[:space:]]*linux[[:space:]]' "$GRUB_CFG" | awk '{ print $2 }' || true)
-	first=$(head -1 <<<"$kernels")
-	info "First GRUB entry: $first"
-	if [[ -n ${1:-} && $first != */vmlinuz-"$1" ]]; then
-		die "the first GRUB entry is not $1: check GRUB_TOP_LEVEL in $GRUB_DEFAULTS"
-	fi
-	[[ -n $kernels ]] && grep -qv -- "/vmlinuz-${1:-none}\$" <<<"$kernels" ||
-		warn "$GRUB_CFG has no other kernel to fall back to"
-}
-
 # cmd_uninstall: remove registered personal kernels and fix GRUB's default
 cmd_uninstall() {
 	CURRENT_STEP=uninstall
@@ -286,12 +209,16 @@ cmd_uninstall() {
 	((${#targets[@]})) || { info "Nothing to uninstall"; return 0; }
 	lock_system
 	local release top removed=no count=0
-	top=$(grub_top_level_release)
+	# Every target is checked before any is removed
 	for release in "${targets[@]}"; do
 		valid_release "$release" || die "invalid release: $release"
 		is_registered "$release" || die "$release is not registered (see '$PROG status'; '$PROG adopt' it first)"
+		owned_by_package "boot/vmlinuz-$release" && die "$BOOT_DIR/vmlinuz-$release belongs to a Slackware package"
+		[[ $release != "$(uname -r)" || -n $KEEP_KERNELS ]] || die "$release is the running kernel"
+	done
+	top=$(grub_top_level_release)
+	for release in "${targets[@]}"; do
 		if [[ $release == "$(uname -r)" ]]; then
-			[[ -n $KEEP_KERNELS ]] || die "$release is the running kernel"
 			warn "keeping $release: it is the running kernel"
 			continue
 		fi
@@ -300,16 +227,17 @@ cmd_uninstall() {
 		[[ $release != "$top" ]] || removed=yes
 	done
 	((count)) || { info "Nothing was removed"; return 0; }
+	save_grub_defaults
 	if [[ $removed == yes ]]; then
 		set_grub_top_level "$(newest_installed)"
 	fi
 	update_grub
 }
 
-# remove_release RELEASE: delete the files install puts in /boot and /lib/modules
+# remove_release RELEASE: delete the files install puts in /boot and /lib/modules (the
+# caller checked that no package owns them)
 remove_release() {
 	local release=$1
-	owned_by_package "boot/vmlinuz-$release" && die "$BOOT_DIR/vmlinuz-$release belongs to a Slackware package"
 	info "Removing $release"
 	run rm -f -- "$BOOT_DIR/vmlinuz-$release" "$BOOT_DIR/System.map-$release" "$BOOT_DIR/config-$release"
 	run rm -rf -- "$MODULES_DIR/$release"

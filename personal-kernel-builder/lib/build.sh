@@ -1,6 +1,21 @@
 # shellcheck shell=bash
-# Build commands: check and build. Everything here runs without root, in a private
+# Build commands: check, build and clean. Everything here runs without root, in a private
 # copy of the sources under BUILD_ROOT, so /usr/src/linux stays as Slackware ships it.
+
+# Variables of the user's environment that would change what the kernel's make builds,
+# or where it leaves it
+MAKE_ENV_DROPPED=(KBUILD_OUTPUT KBUILD_EXTMOD CROSS_COMPILE LLVM LLVM_IAS KCFLAGS KAFLAGS
+	KCPPFLAGS KRUSTFLAGS LOCALVERSION KCONFIG_CONFIG KCONFIG_ALLCONFIG INSTALL_PATH
+	INSTALL_MOD_PATH INSTALL_MOD_DIR INSTALL_MOD_STRIP MAKEFLAGS MFLAGS GNUMAKEFLAGS)
+
+# kernel_make ARG...: the kernel's make, without those variables (ARCH stays: see
+# check_build_arch)
+kernel_make() {
+	(
+		unset -v "${MAKE_ENV_DROPPED[@]}"
+		make "$@"
+	)
+}
 
 # make_private_dir DIR: create DIR (mode 0700) or accept it only if it is ours and private
 make_private_dir() {
@@ -28,9 +43,10 @@ expected_release() {
 	[[ -z $version ]] || echo "$version-$NAME"
 }
 
-# prepare_tree: lock WORK_DIR and set TREE to a private tree of the sources in use (a
-# copy of SRC_DIR, or the kernel.org tarball unpacked), reusing the tree (and its
-# objects) while the sources stay the same
+# prepare_tree [reuse]: lock WORK_DIR and set TREE to a private tree of the sources in use
+# (a copy of SRC_DIR, or the kernel.org tarball unpacked), reusing the tree (and its
+# objects) while the sources stay the same. "reuse" keeps the kernel.org release
+# downloaded earlier instead of looking for a newer one
 prepare_tree() {
 	check_build_arch
 	WORK_DIR=$(work_dir "$(id -un)")
@@ -39,7 +55,7 @@ prepare_tree() {
 	TREE=$WORK_DIR/src
 	local source="" origin
 	if [[ $KERNEL_SOURCE == upstream ]]; then
-		prepare_upstream
+		prepare_upstream "${1:-}"
 		origin="upstream $UPSTREAM_VERSION $(<"$UPSTREAM_DIR/linux-$UPSTREAM_VERSION.verified")"
 	else
 		[[ -f $SRC_DIR/Makefile ]] || die "$SRC_DIR/Makefile not found (is kernel-source installed?)"
@@ -64,7 +80,7 @@ copy_slackware_sources() {
 	rm -rf -- "$TREE"
 	cp -R --preserve=mode,timestamps -- "$1" "$TREE"
 	# Slackware's kernel-source ships a configured tree: start from a pristine one
-	make -C "$TREE" -s mrproper
+	kernel_make -C "$TREE" -s mrproper
 }
 
 # cmd_check: validate everything needed before building (read-only)
@@ -72,7 +88,7 @@ cmd_check() {
 	CURRENT_STEP=check
 	require_args 0 check
 	if [[ $KERNEL_SOURCE == upstream ]]; then
-		info "Checking sources: ${KERNEL_VERSION:-the latest stable} from kernel.org"
+		info "Checking sources: $(upstream_wanted) from kernel.org"
 	else
 		info "Checking sources in $SRC_DIR"
 		[[ -f $SRC_DIR/Makefile ]] || die "$SRC_DIR/Makefile not found (is kernel-source installed?)"
@@ -101,12 +117,24 @@ cmd_check() {
 	fi
 	((${#missing[@]} == 0)) || check_failed "missing tools: ${missing[*]}"
 	check_space "$BUILD_ROOT" "$MIN_FREE_BUILD_MB"
+	[[ $KERNEL_SOURCE != upstream ]] || check_space "$(upstream_dir)" "$MIN_FREE_CACHE_MB"
 	check_space "$BOOT_DIR" "$MIN_FREE_BOOT_MB"
 	check_space "$MODULES_DIR" "$MIN_FREE_MODULES_MB"
 	grub_preflight
 	[[ -d /sys/firmware/efi ]] || warn "not booted in UEFI mode"
+	! secure_boot_enabled ||
+		warn "Secure Boot is enabled: this kernel is not signed for it, so the firmware will refuse to boot it (disable Secure Boot, or sign the kernel with your own key)"
 	release=$(expected_release)
-	info "Release to build: ${release:-the latest stable from kernel.org (build finds out which)}"
+	info "Release to build: ${release:-$(upstream_wanted) from kernel.org (config finds out which)}"
+}
+
+# secure_boot_enabled: true if the firmware enforces Secure Boot (the value is the byte
+# after the four attribute bytes of the EFI variable)
+secure_boot_enabled() {
+	local var
+	var=$(compgen -G "$EFI_VARS_DIR/SecureBoot-*" | head -1 || true)
+	[[ -n $var && -r $var ]] || return 1
+	[[ $(od -An -tu1 -j4 -N1 -- "$var" 2>/dev/null | tr -d ' ') == 1 ]]
 }
 
 # check_default_origin: warn when /boot/config moved since init imported it
@@ -127,14 +155,16 @@ cmd_build() {
 	[[ -r $PERSONAL_CFG ]] || die "$PERSONAL_CFG not found: run '$PROG init' as root"
 	check_config_arch "$PERSONAL_CFG"
 	[[ $(id -un) == "$BUILDER" ]] || warn "install only takes the build of BUILDER=${BUILDER:-unset}, not $(id -un)"
-	prepare_tree
+	prepare_tree reuse
 	cd "$TREE" || die "cannot enter $TREE"
+	# The private key must not outlive the build, even one that fails
+	trap 'rm -f -- "$TREE/certs/signing_key.pem"' EXIT
 	cp -- "$PERSONAL_CFG" .config
 	set_localversion .config
 	# The kernel generates this key when it is missing: a fresh one for every build
 	set_config_str .config MODULE_SIG_KEY certs/signing_key.pem
 	rm -f -- certs/signing_key.pem certs/signing_key.x509
-	make -s olddefconfig
+	kernel_make -s olddefconfig
 	check_critical .config
 	check_signing .config
 	local changes
@@ -144,11 +174,11 @@ cmd_build() {
 		die "personal.config does not match these sources: run '$PROG config olddefconfig$SOURCE_FLAGS' first"
 	fi
 	local release log start=$SECONDS elapsed
-	release=$(make -s kernelrelease)
+	release=$(kernel_make -s kernelrelease)
 	[[ $release == *"-$NAME" ]] || die "kernel release $release does not end in -$NAME"
 	log=$WORK_DIR/build.log
 	info "Compiling $release with $JOBS jobs (log: $log)"
-	make -j"$JOBS" 2>&1 | tee "$log"
+	kernel_make -j"$JOBS" 2>&1 | tee "$log"
 	stage_build "$release"
 	elapsed=$((SECONDS - start))
 	info "Built $release in $((elapsed / 60))m$((elapsed % 60))s: run '$PROG install' as root before rebooting"
@@ -161,7 +191,7 @@ stage_build() {
 	info "Staging $release in $stage"
 	rm -rf -- "$stage"
 	mkdir -p -- "$stage/boot"
-	make -s INSTALL_MOD_PATH="$stage" modules_install
+	kernel_make -s INSTALL_MOD_PATH="$stage" modules_install
 	[[ -d $stage/lib/modules/$release ]] || die "modules_install did not create $stage/lib/modules/$release"
 	# They point into BUILD_ROOT, which does not survive a reboot
 	rm -f -- "$stage/lib/modules/$release/build" "$stage/lib/modules/$release/source"
@@ -173,4 +203,29 @@ stage_build() {
 	echo "$release" >"$stage/release"
 	# Modules are signed by now: without the private key nothing else can be signed for this kernel
 	rm -f -- certs/signing_key.pem
+}
+
+# cmd_clean: free the current user's build tree and staged build; with --all, the
+# kernel.org downloads too
+cmd_clean() {
+	CURRENT_STEP=clean
+	require_args 0 "clean [--all]"
+	require_user clean
+	require_no_dry_run clean
+	local dir
+	dir=$(work_dir "$(id -un)")
+	if [[ -e $dir || -L $dir ]]; then
+		make_private_dir "$dir"
+		lock_file "$dir/.lock"
+		info "Removing the build tree and the staged build in $dir"
+		# upstream: where 1.12 kept its downloads
+		rm -rf -- "$dir/src" "$dir/stage" "$dir/unpack" "$dir/upstream" "$dir/build.log" "$dir/rejected.config"
+	else
+		info "Nothing to clean in $dir"
+	fi
+	[[ $CLEAN_ALL == yes ]] || return 0
+	open_upstream_cache
+	info "Removing the kernel.org downloads in $UPSTREAM_DIR"
+	# The keyring and the latest-release markers stay: the markers are what refuses a downgrade
+	find "$UPSTREAM_DIR" -maxdepth 1 -type f \( -name 'linux-*' -o -name '*.part' -o -name releases.json \) -delete
 }

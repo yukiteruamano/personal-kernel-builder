@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# Shared helpers: paths, settings, messages, dry-run, locking and kernel config parsing.
+# Shared helpers: paths, settings, messages, dry-run, locking and the package database.
 
 ETC_DIR=/etc/personal-kernel-builder
 CONF_FILE=$ETC_DIR/personal-kernel-builder.conf
@@ -15,26 +15,28 @@ MODULES_DIR=/lib/modules
 LOCK_FILE=/var/lock/personal-kernel-builder.lock
 GRUB_CFG=/boot/grub/grub.cfg
 GRUB_DEFAULTS=/etc/default/grub
+# The script of grub-mkconfig that honours GRUB_TOP_LEVEL (GRUB 2.12 and later)
+GRUB_LINUX_SCRIPT=/etc/grub.d/10_linux
+EFI_VARS_DIR=/sys/firmware/efi/efivars
+POWER_SUPPLY_DIR=/sys/class/power_supply
 SLACKWARE_CONFIG=/boot/config
 # Free space (MiB): source copy + objects in BUILD_ROOT, kernel files, modules
 MIN_FREE_BUILD_MB=6144
 MIN_FREE_BOOT_MB=100
 MIN_FREE_MODULES_MB=512
+MIN_FREE_CACHE_MB=512
 # Kernel architectures the tool supports, as the kernel names them (ARCH=); uname -m
 # reports them as i386 to i686 and x86_64. Both build in arch/x86
 SUPPORTED_ARCHS='i386|x86_64'
-# Architecture in a config header: a native build leaves ARCH unset and the kernel then
-# writes "Linux/x86" for both
-CONFIG_ARCHS="x86|$SUPPORTED_ARCHS"
-# Symbols derived from the compiler or forced by the tool: ignored when comparing configs
-IGNORED_SYMBOLS='^CONFIG_(CC_|GCC_|CLANG_|AS_|LD_|RUSTC_|RUST_|BINDGEN_|PAHOLE_|TOOLS_SUPPORT_|LOCALVERSION=|MODULE_SIG_KEY=)'
 
 # Settings: defaults, overridden by CONF_FILE and then by command-line options
 NAME=""
 SRC_DIR=/usr/src/linux
 KERNEL_SOURCE=slackware
+KERNEL_SERIES=""
+CACHE_DIR=""
 BUILD_ROOT=/tmp
-JOBS=4
+JOBS=auto
 KEEP_BACKUPS=7
 KEEP_LOGS=7
 BUILDER=""
@@ -50,6 +52,7 @@ VERIFY_BATTERY=no
 DRY_RUN=no
 FIX_GRUB_UUID=no
 FORCE=no
+CLEAN_ALL=no
 KEEP_KERNELS=""
 IMPORT_CONFIG=""
 # --kernel-version: the upstream release to build instead of the latest stable
@@ -214,7 +217,7 @@ load_conf() {
 		[[ $line =~ ^([A-Z_]+)=(.*)$ ]] || die "$CONF_FILE:$lineno: expected KEY=VALUE"
 		key=${BASH_REMATCH[1]}
 		case $key in
-		NAME | SRC_DIR | KERNEL_SOURCE | BUILD_ROOT | JOBS | KEEP_BACKUPS | KEEP_LOGS | BUILDER | USE_INITRD | \
+		NAME | SRC_DIR | KERNEL_SOURCE | KERNEL_SERIES | CACHE_DIR | BUILD_ROOT | JOBS | KEEP_BACKUPS | KEEP_LOGS | BUILDER | USE_INITRD | \
 			RESUME_DEV | ROOT_UUID | GRUB_MIN_TIMEOUT | CRITICAL_OPTIONS | VERIFY_MODULES | VERIFY_BATTERY)
 			printf -v "$key" '%s' "$(unquote "${BASH_REMATCH[2]}")"
 			;;
@@ -236,7 +239,8 @@ validate_settings() {
 		die "NAME is not set in $CONF_FILE: add NAME=... there, or pass --name NAME to init"
 	fi
 	valid_name "$NAME" || die "NAME '$NAME' must match [a-z0-9][a-z0-9._-]{0,31}"
-	[[ $JOBS =~ ^[1-9][0-9]*$ ]] || die "JOBS must be a positive number"
+	[[ $JOBS != auto ]] || JOBS=$(nproc)
+	[[ $JOBS =~ ^[1-9][0-9]*$ ]] || die "JOBS must be a positive number or auto"
 	[[ $KEEP_BACKUPS =~ ^[1-9][0-9]*$ ]] || die "KEEP_BACKUPS must be a positive number"
 	[[ $KEEP_LOGS =~ ^[1-9][0-9]*$ ]] || die "KEEP_LOGS must be a positive number"
 	[[ $GRUB_MIN_TIMEOUT =~ ^[0-9]+$ ]] || die "GRUB_MIN_TIMEOUT must be a number"
@@ -247,9 +251,29 @@ validate_settings() {
 		die "KERNEL_SOURCE must be slackware or upstream"
 	[[ -z $KERNEL_VERSION ]] || valid_kernel_version "$KERNEL_VERSION" ||
 		die "--kernel-version takes a release such as 7.3.8 (never an -rc): $KERNEL_VERSION"
+	[[ -z $KERNEL_SERIES ]] || valid_kernel_series "$KERNEL_SERIES" ||
+		die "KERNEL_SERIES (--kernel-series) takes a series such as 6.12: $KERNEL_SERIES"
 	[[ $SRC_DIR == /* && $BUILD_ROOT == /* ]] || die "SRC_DIR and BUILD_ROOT must be absolute paths"
+	[[ -z $CACHE_DIR || $CACHE_DIR == /* ]] || die "CACHE_DIR must be an absolute path"
+	validate_lists
 	[[ -z $BUILDER || $BUILDER =~ ^[a-z_][a-z0-9_-]*$ ]] || die "invalid BUILDER '$BUILDER'"
 	[[ $BUILDER != root ]] || die "BUILDER must not be root: builds run without privileges"
+}
+
+# validate_lists: reject entries of CRITICAL_OPTIONS and VERIFY_MODULES that could never match
+validate_lists() {
+	local entry
+	local -a entries
+	read -ra entries <<<"$CRITICAL_OPTIONS"
+	for entry in "${entries[@]}"; do
+		[[ $entry != CONFIG_* ]] || die "CRITICAL_OPTIONS: write ${entry#CONFIG_}, without CONFIG_"
+		[[ $entry =~ ^[A-Za-z0-9_]+(=[ym])?$ ]] ||
+			die "CRITICAL_OPTIONS: '$entry' must be NAME, NAME=y or NAME=m"
+	done
+	read -ra entries <<<"$VERIFY_MODULES"
+	for entry in "${entries[@]}"; do
+		[[ $entry =~ ^[A-Za-z0-9_-]+$ ]] || die "VERIFY_MODULES: '$entry' is not a module name"
+	done
 }
 
 # start_log COMMAND: as root, copy the output of the commands that change the system into
@@ -267,25 +291,6 @@ valid_release() {
 	[[ $1 =~ ^[0-9]+\.[0-9]+[A-Za-z0-9._+-]*$ ]]
 }
 
-# config_value NAME FILE: value of CONFIG_NAME in FILE
-config_value() {
-	sed -n "s/^CONFIG_$1=\"\{0,1\}\([^\"]*\)\"\{0,1\}$/\1/p" "$2"
-}
-
-# config_version FILE: kernel version in the header of FILE ("# Linux/x86 7.3.3 Kernel
-# Configuration"; hand-written headers such as "# Linux/x86 7.2, ..." count too)
-config_version() {
-	sed -nE "/^# Linux\/($CONFIG_ARCHS) ([^ ,]+).*/{s//\2/p;q}" "$1"
-}
-
-# check_config_arch FILE: reject a config whose header names an unsupported architecture
-check_config_arch() {
-	local arch
-	arch=$(sed -nE '/^# Linux\/([^ ]+) .*/{s//\1/p;q}' "$1")
-	[[ -z $arch || $arch =~ ^($CONFIG_ARCHS)$ ]] ||
-		die "$1 is a Linux/$arch config: only i386 and x86_64 are supported"
-}
-
 # check_build_arch: the tool only builds i386 and x86_64 kernels, on such a machine
 check_build_arch() {
 	local machine
@@ -294,76 +299,6 @@ check_build_arch() {
 		die "this machine is $machine: only i386 to i686 and x86_64 are supported"
 	[[ -z ${ARCH:-} || $ARCH =~ ^($SUPPORTED_ARCHS)$ ]] ||
 		die "ARCH=$ARCH is not supported: unset it, or use i386 or x86_64"
-}
-
-# set_config_str FILE NAME VALUE: set CONFIG_NAME="VALUE" in FILE
-set_config_str() {
-	local file=$1 name=$2 value=$3
-	sed -i "/^# CONFIG_$name is not set$/d" "$file"
-	if grep -q "^CONFIG_$name=" "$file"; then
-		sed -i "s|^CONFIG_$name=.*|CONFIG_$name=\"$value\"|" "$file"
-	else
-		printf 'CONFIG_%s="%s"\n' "$name" "$value" >>"$file"
-	fi
-}
-
-# set_localversion FILE: make the release end in -NAME and nothing else
-set_localversion() {
-	set_config_str "$1" LOCALVERSION "-$NAME"
-	sed -i 's/^CONFIG_LOCALVERSION_AUTO=y$/# CONFIG_LOCALVERSION_AUTO is not set/' "$1"
-}
-
-# check_critical FILE: fail if any CRITICAL_OPTIONS entry is not enabled as required in FILE
-# (NAME means y or m, NAME=y means built in)
-check_critical() {
-	local file=$1 entry name want value
-	local -a entries bad=()
-	if [[ -z $CRITICAL_OPTIONS ]]; then
-		warn "CRITICAL_OPTIONS is empty in $CONF_FILE: no option of $file is checked"
-		return 0
-	fi
-	read -ra entries <<<"$CRITICAL_OPTIONS"
-	for entry in "${entries[@]}"; do
-		name=${entry%%=*}
-		want=${entry#"$name"}
-		value=$(config_value "$name" "$file")
-		if [[ -n $want ]]; then
-			[[ "=$value" == "$want" ]] || bad+=("$name=${value:-unset} (needs ${want#=})")
-		else
-			[[ $value == [ym] ]] || bad+=("$name=${value:-unset} (needs y or m)")
-		fi
-	done
-	((${#bad[@]} == 0)) || die "critical options wrong in $file: ${bad[*]}"
-}
-
-# check_signing FILE: with MODULE_SIG, modules must be signed during the build, because
-# build deletes the private key afterwards
-check_signing() {
-	[[ $(config_value MODULE_SIG "$1") != y || $(config_value MODULE_SIG_ALL "$1") == y ]] ||
-		die "CONFIG_MODULE_SIG_ALL must be y in $1: the signing key only exists during the build"
-}
-
-# config_changes WANTED RESULT: options of WANTED whose value differs in RESULT;
-# "n" is a disabled option, "(gone)" a symbol RESULT does not have at all
-config_changes() {
-	awk -v skip="$IGNORED_SYMBOLS" '
-		/^CONFIG_/ { i = index($0, "="); name = substr($0, 1, i - 1); value = substr($0, i + 1) }
-		/^# CONFIG_[A-Za-z0-9_]+ is not set$/ { name = $2; value = "n" }
-		!/^CONFIG_/ && !/^# CONFIG_[A-Za-z0-9_]+ is not set$/ { next }
-		(name "=") ~ skip { next }
-		FNR == NR { want[name] = value; next }
-		{ got[name] = value }
-		END {
-			# test "in" first: reading got[name] would create the entry
-			for (name in want)
-				if (!(name in got)) {
-					# a disabled symbol that no longer exists changes nothing
-					if (want[name] != "n")
-						printf "%s: %s -> (gone)\n", name, want[name]
-				} else if (want[name] != got[name])
-					printf "%s: %s -> %s\n", name, want[name], got[name]
-		}
-	' "$1" "$2" | sort
 }
 
 # src_version: VERSION.PATCHLEVEL.SUBLEVEL plus EXTRAVERSION of SRC_DIR

@@ -16,7 +16,7 @@ _pkb_backups() {
 	done | sort -r
 }
 
-# _pkb_releases: personal kernels uninstall may remove
+# _pkb_releases: registered personal kernels (uninstall may remove them, diff reads their config)
 _pkb_releases() {
 	local file
 	for file in /var/lib/personal-kernel-builder/installed/*.info; do
@@ -41,7 +41,7 @@ _pkb_command() {
 	for ((i = 1; i < COMP_CWORD; i++)); do
 		word=${COMP_WORDS[i]}
 		case $word in
-		--name | --builder | --config | --jobs | --keep | --kernel-version) ((i++)) ;;
+		--name | --builder | --config | --jobs | --keep | --kernel-version | --kernel-series) ((i++)) ;;
 		-*) ;;
 		*) echo "$word"; return ;;
 		esac
@@ -53,30 +53,32 @@ _personal_kernel_builder() {
 	case $prev in
 	--config) mapfile -t COMPREPLY < <(compgen -f -- "$cur"); return ;;
 	--builder) mapfile -t COMPREPLY < <(compgen -u -- "$cur"); return ;;
-	--name | --jobs | --keep | --kernel-version) return ;;
+	--name | --jobs | --keep | --kernel-version | --kernel-series) return ;;
 	esac
 	command=$(_pkb_command)
 	case $command in
 	"")
 		if [[ $cur == -* ]]; then
-			_pkb_words "--dry-run --help"
+			_pkb_words "--dry-run --help --version"
 		else
-			_pkb_words "init config diff backup restore check build install uninstall adopt verify status"
+			_pkb_words "init config diff backup restore check build clean install uninstall adopt verify status updates"
 		fi
 		;;
 	init) _pkb_words "--name --builder --config --dry-run" ;;
 	config)
 		if [[ $cur == -* ]]; then
-			_pkb_words "--upstream --kernel-version"
+			_pkb_words "--upstream --kernel-series --kernel-version"
 		elif [[ $prev == config ]]; then
 			_pkb_words "olddefconfig menuconfig"
 		fi
 		;;
-	diff) [[ $prev != diff ]] || _pkb_words "default running $(_pkb_backups)" ;;
+	diff) [[ $prev != diff ]] || _pkb_words "default running $(_pkb_releases) $(_pkb_backups)" ;;
 	backup) [[ $prev != backup ]] || _pkb_words "list" ;;
 	restore) [[ $prev != restore ]] || _pkb_words "$(_pkb_backups)" ;;
-	build) _pkb_words "--jobs --upstream --kernel-version" ;;
-	check | status) _pkb_words "--upstream --kernel-version" ;;
+	build) _pkb_words "--jobs --upstream --kernel-series --kernel-version" ;;
+	check | status) _pkb_words "--upstream --kernel-series --kernel-version" ;;
+	updates) _pkb_words "--upstream --kernel-series" ;;
+	clean) _pkb_words "--all" ;;
 	install) _pkb_words "--initrd --no-initrd --fix-grub-uuid --force --dry-run" ;;
 	uninstall) _pkb_words "--keep --dry-run $(_pkb_releases)" ;;
 	adopt) _pkb_words "--dry-run $(_pkb_boot_releases)" ;;

@@ -1,0 +1,218 @@
+.TH PERSONAL-KERNEL-BUILDER 8 "December 2026" "personal-kernel-builder" "System Administration"
+.SH NAME
+personal-kernel-builder \- build, install and manage a personal kernel on Slackware
+.SH SYNOPSIS
+.B personal-kernel-builder
+.RI [ options ]
+.I command
+.RI [ args ]
+.SH DESCRIPTION
+.B personal-kernel-builder
+builds a kernel from the config kept in
+.IR /etc/personal-kernel-builder/personal.config ,
+without root, in a private copy of Slackware's
+.I /usr/src/linux
+or in the sources of a kernel.org release that it downloads and verifies.
+As root it installs the result into
+.I /boot
+and
+.IR /lib/modules ,
+makes it GRUB's default entry and can remove it again.
+Only i386 and x86_64 kernels are supported.
+.SH COMMANDS
+Commands marked
+.B [root]
+need root; the others run as the user named in
+.BR BUILDER .
+.TP
+.B init
+.B [root]
+Create
+.IR /etc/personal-kernel-builder :
+the settings, a copy of Slackware's default config and the personal config.
+.TP
+.BR "config olddefconfig" " | " "config menuconfig"
+Update the personal config for the sources in use, or edit it.
+With kernel.org sources this is the step that looks for a newer release, downloads
+and verifies it.
+.TP
+.BI diff " \fR[\fPtarget\fR]\fP"
+Compare the personal config with
+.B default
+(Slackware's),
+.BR running ,
+an installed release
+.RI ( /boot/config-RELEASE )
+or a backup id.
+.TP
+.BR backup " [" list ]
+Back up the personal config, or list the backups.
+.TP
+.BI restore " id"
+Replace the personal config with a backup.
+.TP
+.B check
+Check the sources, the config, the tools, the free space, GRUB and Secure Boot.
+It changes nothing.
+.TP
+.B build
+Compile the personal config and stage the result for
+.BR install .
+With kernel.org sources it compiles the release
+.B config
+left, without asking kernel.org again.
+.TP
+.BR clean " [" \-\-all ]
+Remove your build tree and staged build; with
+.B \-\-all
+the kernel.org downloads too.
+.TP
+.B install
+.B [root]
+Install the staged kernel and modules and make the kernel GRUB's default entry.
+Nothing installed is replaced until every file has been copied.
+.TP
+.BI uninstall " release"
+.B [root]
+Remove a registered personal kernel, never the running one.
+.BI \-\-keep " N"
+removes all but the newest
+.IR N .
+.TP
+.BI adopt " release"
+.B [root]
+Register a personal kernel installed by other means.
+.TP
+.B verify
+Check the running kernel: its release, the modules in
+.B VERIFY_MODULES
+and, with
+.BR VERIFY_BATTERY=yes ,
+why a battery is not charging.
+.TP
+.B status
+Show the sources, the configs, the built and installed kernels and GRUB's default.
+.TP
+.B updates
+Say whether the sources are newer than the newest installed kernel.
+With kernel.org sources it asks kernel.org and downloads nothing.
+.SH OPTIONS
+.TP
+.BI \-\-name " NAME"
+.BR init :
+kernel name; releases end in
+.RI \- NAME .
+.TP
+.BI \-\-builder " USER"
+.BR init :
+the user who owns the personal config and builds.
+.TP
+.BI \-\-config " FILE"
+.BR init :
+import
+.I FILE
+as the personal config.
+.TP
+.BI \-\-jobs " N"
+.BR build :
+parallel make jobs (default: one per CPU).
+.TP
+.B \-\-upstream
+.BR config ", " check ", " build ", " status ", " updates :
+use the latest stable release of kernel.org, never a release candidate, instead of
+.IR /usr/src/linux .
+.TP
+.BI \-\-kernel\-series " S"
+Like
+.BR \-\-upstream ,
+but the latest release of series
+.I S
+(6.12), such as a longterm one.
+.TP
+.BI \-\-kernel\-version " V"
+Like
+.BR \-\-upstream ,
+but exactly release
+.I V
+(7.3.8).
+.TP
+.BR \-\-initrd ", " \-\-no\-initrd
+.BR install :
+create an initrd, or boot without one.
+.TP
+.B \-\-fix\-grub\-uuid
+.BR install :
+set
+.B GRUB_DISABLE_LINUX_UUID=true
+in
+.IR /etc/default/grub .
+.TP
+.B \-\-force
+.BR install :
+replace the running kernel, which cannot load modules until the reboot.
+.TP
+.BI \-\-keep " N"
+.BR uninstall :
+remove all registered kernels but the newest
+.IR N .
+.TP
+.B \-\-all
+.BR clean :
+remove the kernel.org downloads too.
+.TP
+.B \-\-dry\-run
+Print what
+.BR init ", " install ", " uninstall
+and
+.B adopt
+would change.
+.TP
+.BR \-V ", " \-\-version
+Show the version.
+.TP
+.BR \-h ", " \-\-help
+Show the help.
+.SH KERNEL.ORG SOURCES
+A release is unpacked only when
+.I sha256sums.asc
+carries a good PGP signature of kernel.org's checksum autosigner, the SHA-256 of the
+tarball is the one that signed file lists, and the tarball carries a good PGP
+signature of Linus Torvalds, Greg Kroah-Hartman or Sasha Levin.
+The keys come from kernel.org's Web Key Directory into a keyring of the tool and
+count only if their fingerprint is one of those fixed in the tool.
+Nothing is downloaded as root.
+The list of releases is not signed, so a release older than the newest one seen
+earlier is refused unless
+.B \-\-kernel\-version
+asks for it.
+.SH FILES
+.TP
+.I /etc/personal-kernel-builder/personal-kernel-builder.conf
+Settings, as KEY=VALUE lines. The file documents each one.
+.TP
+.I /etc/personal-kernel-builder/personal.config
+The config that gets built, and its dated backups in
+.IR backups/ .
+.TP
+.I /tmp/personal-kernel-builder-USER
+The private build tree and staged build of
+.I USER
+.RB ( BUILD_ROOT ).
+.TP
+.I ~/.cache/personal-kernel-builder
+The kernel.org downloads, their keyring and the newest release seen
+.RB ( CACHE_DIR ).
+.TP
+.I /var/lib/personal-kernel-builder/installed
+The kernels
+.B uninstall
+may remove.
+.TP
+.I /var/log/personal-kernel-builder
+The log of the runs as root, and the build logs of the installed kernels.
+.SH EXIT STATUS
+0 on success; 1 when a check fails or an error stops the command.
+.SH SEE ALSO
+.BR grub\-mkconfig (8),
+.BR mkinitrd (8),
+.BR depmod (8)

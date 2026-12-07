@@ -9,7 +9,7 @@ _pkb_backups() {
 	_describe -t backups 'backup id' ids
 }
 
-# _pkb_releases: personal kernels uninstall may remove
+# _pkb_releases: registered personal kernels (uninstall may remove them, diff reads their config)
 _pkb_releases() {
 	local -a releases
 	releases=(/var/lib/personal-kernel-builder/installed/*.info(N:t:r))
@@ -30,24 +30,31 @@ _personal-kernel-builder() {
 	commands=(
 		'init:create /etc/personal-kernel-builder and import the configs (root)'
 		'config:run olddefconfig or menuconfig on personal.config'
-		'diff:compare personal.config with the default, running or a backup'
+		'diff:compare personal.config with the default, running, a release or a backup'
 		'backup:back up personal.config, or list the backups'
 		'restore:replace personal.config with a backup'
 		'check:check sources, config, tools, space and GRUB (read-only)'
 		'build:compile personal.config and stage it (not as root)'
+		'clean:remove your build tree and staged build (not as root)'
 		'install:install the staged kernel as GRUB default (root)'
 		'uninstall:remove a registered personal kernel (root)'
 		'adopt:register a personal kernel installed by other means (root)'
 		'verify:check the running kernel'
 		'status:show sources, configs, kernels and GRUB default'
+		'updates:say whether the sources are newer than the installed kernel'
 	)
 	local -a common=(
 		'--dry-run[print what would change]'
 		'(- *)'{-h,--help}'[show help]'
+		'(- *)'{-V,--version}'[show the version]'
+	)
+	local -a series=(
+		'--upstream[use the latest stable kernel of kernel.org]'
+		'(--kernel-version)--kernel-series[use the latest kernel.org release of this series]:series:'
 	)
 	local -a upstream=(
-		'--upstream[use the latest stable kernel of kernel.org]'
-		'--kernel-version[use this kernel.org release]:version:'
+		$series
+		'(--kernel-series)--kernel-version[use this kernel.org release]:version:'
 	)
 	_arguments -C $common '1:command:->command' '*::argument:->argument' && ret=0
 	case $state in
@@ -65,7 +72,7 @@ _personal-kernel-builder() {
 			;;
 		config) _arguments $upstream '1:action:(olddefconfig menuconfig)' && ret=0 ;;
 		diff)
-			_arguments '1:target:_alternative "targets:target:(default running)" "backups:backup:_pkb_backups"' &&
+			_arguments '1:target:_alternative "targets:target:(default running)" "releases:release:_pkb_releases" "backups:backup:_pkb_backups"' &&
 				ret=0
 			;;
 		backup) _arguments '1:action:(list)' && ret=0 ;;
@@ -85,6 +92,8 @@ _personal-kernel-builder() {
 			;;
 		adopt) _arguments $common '1:release:_pkb_boot_releases' && ret=0 ;;
 		check | status) _arguments $upstream && ret=0 ;;
+		updates) _arguments $series && ret=0 ;;
+		clean) _arguments '--all[remove the kernel.org downloads too]' && ret=0 ;;
 		verify) _message 'no more arguments' ;;
 		esac
 		;;

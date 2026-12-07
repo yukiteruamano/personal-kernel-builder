@@ -9,9 +9,53 @@ permissions:
 
 jobs:
   check:
-    # The image ships bash, make and shellcheck
+    # The image ships bash, make, shellcheck, gpg and xz. Not as root: the build and
+    # download tests are skipped for root
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - name: Lint and test
         run: make check
+
+  zsh-completion:
+    runs-on: ubuntu-24.04
+    container: ubuntu:24.04
+    steps:
+      - name: Install zsh
+        run: apt-get update && apt-get install -y --no-install-recommends zsh ca-certificates git
+      - uses: actions/checkout@v4
+      - name: Check the syntax of the zsh completion
+        run: zsh -n personal-kernel-builder/personal-kernel-builder.zsh-completion
+
+  package:
+    # The SlackBuild, makepkg and doinst.sh, on a real Slackware
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and install the package on Slackware
+        run: |
+          docker run --rm -v "$PWD:/src:ro" aclemons/slackware:current bash -euc '
+            /src/personal-kernel-builder/personal-kernel-builder.SlackBuild
+            installpkg /tmp/personal-kernel-builder-*-noarch-1_pkb.txz
+            personal-kernel-builder --version
+            personal-kernel-builder --help >/dev/null
+            test -f /etc/personal-kernel-builder/personal-kernel-builder.conf
+            test -f /usr/man/man8/personal-kernel-builder.8.gz
+            test -f /usr/share/personal-kernel-builder/upstream.sh
+          '
+
+  e2e:
+    # Downloads the latest stable kernel from kernel.org, verifies and builds it
+    runs-on: ubuntu-24.04
+    container: ubuntu:24.04
+    timeout-minutes: 60
+    steps:
+      - name: Install the kernel toolchain
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            bc bison build-essential ca-certificates cpio curl flex git gnupg kmod \
+            libelf-dev libssl-dev openssl perl python3 util-linux xz-utils zstd
+      - uses: actions/checkout@v4
+      - name: Build a kernel from kernel.org
+        run: PKB_E2E=yes personal-kernel-builder/tests/e2e.sh

@@ -1,0 +1,6 @@
+# Slackware packages built by make package
+*.txz
+*.tgz
+# Editor leftovers
+*~
+.*.swp

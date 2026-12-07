@@ -1,7 +1,8 @@
 #!/bin/bash
 # Build, install and manage a personal kernel on Slackware. The kernel is configured from
 # /etc/personal-kernel-builder/personal.config, compiled without root in a private copy of
-# /usr/src/linux under /tmp, and installed as root as GRUB's default entry.
+# /usr/src/linux under /tmp (or, with --upstream, from the latest stable kernel of
+# kernel.org, downloaded and verified), and installed as root as GRUB's default entry.
 #
 # Usage: personal-kernel-builder [options] <command> [args]
 #
@@ -27,6 +28,12 @@
 #                        default: the user who logged in before su)
 #   --config FILE        init: import FILE as personal.config
 #   --jobs N             build: parallel make jobs (default: JOBS=, 4)
+#   --upstream           config, check, build, status: use the latest stable kernel of
+#                        kernel.org (never an -rc) instead of /usr/src/linux; build and
+#                        config download it and verify its PGP signatures and SHA-256
+#                        (default: KERNEL_SOURCE=)
+#   --kernel-version V   like --upstream, but kernel.org's release V (7.3.8) instead of
+#                        the latest stable
 #   --initrd            install: create an initrd (root=UUID= works)
 #   --no-initrd          install: boot without initrd (needs GRUB_DISABLE_LINUX_UUID=true)
 #   --fix-grub-uuid      install: set GRUB_DISABLE_LINUX_UUID=true in /etc/default/grub
@@ -54,6 +61,8 @@ PATH=$PATH:/sbin:/usr/sbin
 source "$LIB_DIR/common.sh"
 # shellcheck source=lib/kconfig.sh
 source "$LIB_DIR/kconfig.sh"
+# shellcheck source=lib/upstream.sh
+source "$LIB_DIR/upstream.sh"
 # shellcheck source=lib/build.sh
 source "$LIB_DIR/build.sh"
 # shellcheck source=lib/install.sh
@@ -68,7 +77,7 @@ usage() {
 }
 
 main() {
-	local command="" cli_name="" cli_builder="" cli_jobs="" cli_initrd=""
+	local command="" cli_name="" cli_builder="" cli_jobs="" cli_initrd="" cli_source=""
 	while (($#)); do
 		case $1 in
 		--name) cli_name=${2:?--name needs a name}; shift ;;
@@ -79,6 +88,16 @@ main() {
 			shift
 			;;
 		--jobs) cli_jobs=${2:?--jobs needs a number}; shift ;;
+		--upstream)
+			cli_source=upstream
+			SOURCE_FLAGS+=" --upstream"
+			;;
+		--kernel-version)
+			KERNEL_VERSION=${2:?--kernel-version needs a version}
+			cli_source=upstream
+			SOURCE_FLAGS+=" --kernel-version $2"
+			shift
+			;;
 		--initrd) cli_initrd=yes ;;
 		--no-initrd) cli_initrd=no ;;
 		--fix-grub-uuid) FIX_GRUB_UUID=yes ;;
@@ -105,10 +124,13 @@ main() {
 	[[ -z $cli_name || $command == init ]] || die "--name only applies to init (NAME= in $CONF_FILE)"
 	[[ -z $cli_builder || $command == init ]] || die "--builder only applies to init (BUILDER= in $CONF_FILE)"
 	[[ -z $IMPORT_CONFIG || $command == init ]] || die "--config only applies to init"
+	[[ -z $cli_source || $command == @(config|check|build|status) ]] ||
+		die "--upstream and --kernel-version only apply to config, check, build and status"
 	load_conf
 	NAME=${cli_name:-$NAME}
 	BUILDER=${cli_builder:-$BUILDER}
 	JOBS=${cli_jobs:-$JOBS}
+	KERNEL_SOURCE=${cli_source:-$KERNEL_SOURCE}
 	USE_INITRD=${cli_initrd:-$USE_INITRD}
 	validate_settings
 	start_log "$command"

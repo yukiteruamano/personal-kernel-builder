@@ -75,6 +75,7 @@ import_personal_config() {
 		warn "no --config: personal.config starts as Slackware's default config (rerun init with --config FILE to use yours)"
 	fi
 	[[ -f $source ]] || check_failed "config not found: $source"
+	[[ ! -f $source ]] || check_config_arch "$source"
 	backup_personal
 	info "Installing $source as $PERSONAL_CFG (LOCALVERSION -$NAME)"
 	run install -m 0644 -o "$BUILDER" -g root -- "$source" "$PERSONAL_CFG"
@@ -104,6 +105,7 @@ cmd_config() {
 	[[ $action == olddefconfig || $action == menuconfig ]] || die "usage: $PROG config olddefconfig|menuconfig"
 	require_no_dry_run config
 	[[ -w $PERSONAL_CFG ]] || die "cannot write $PERSONAL_CFG (run init as root; is BUILDER=${BUILDER:-unset} you?)"
+	check_config_arch "$PERSONAL_CFG"
 	# olddefconfig keeps every value it can: a missing option is already missing here
 	if [[ $action == olddefconfig ]] && ! (check_critical "$PERSONAL_CFG" && check_signing "$PERSONAL_CFG"); then
 		die "fix $PERSONAL_CFG with '$PROG config menuconfig' or '$PROG restore <id>' (see '$PROG backup list')"
@@ -142,13 +144,15 @@ report_changes() {
 cmd_diff() {
 	CURRENT_STEP="diff"
 	((${#ARGS[@]} <= 1)) || die "usage: $PROG diff [default|running|<backup id>]"
-	local target=${ARGS[0]:-default} other unpacked=""
+	local target=${ARGS[0]:-default} other unpacked="" status=0
 	case $target in
 	default) other=$DEFAULT_CFG ;;
 	running)
 		other="$BOOT_DIR/config-$(uname -r)"
 		if [[ -r /proc/config.gz ]]; then
-			unpacked=$(mktemp)
+			unpacked=$(mktemp "$BUILD_ROOT/pkb-diff.XXXXXX")
+			# shellcheck disable=SC2064 # expand now: unpacked is local
+			trap "rm -f -- '$unpacked'" EXIT
 			zcat /proc/config.gz >"$unpacked"
 			other=$unpacked
 		fi
@@ -157,8 +161,8 @@ cmd_diff() {
 	esac
 	[[ -f $other ]] || die "nothing to compare: $other not found (run init?)"
 	info "Changes from ${unpacked:+/proc/config.gz via }$other to $PERSONAL_CFG"
-	show_diff "$other" "$PERSONAL_CFG"
-	[[ -z $unpacked ]] || rm -f -- "$unpacked"
+	show_diff "$other" "$PERSONAL_CFG" || status=$?
+	return "$status"
 }
 
 # show_diff OLD NEW: config differences, with the kernel's diffconfig when available

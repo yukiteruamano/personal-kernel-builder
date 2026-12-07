@@ -4,8 +4,8 @@ Personal Linux kernel configs for specific machines, and the tool that builds an
 installs them on Slackware.
 
 - [`personal-kernel-builder/`](personal-kernel-builder/README.md): builds a kernel from
-  Slackware's `kernel-source` without root, installs it as GRUB's default entry and can
-  uninstall it. Packaged as a SlackBuild.
+  Slackware's `kernel-source`, or from the latest stable release of kernel.org, without
+  root, installs it as GRUB's default entry and can uninstall it. Packaged as a SlackBuild.
 - [`seed/`](#seed-configs): customized kernel configs, one per machine, ready to be
   imported with `personal-kernel-builder init --config`.
 
@@ -66,12 +66,16 @@ VERIFY_BATTERY=yes
 
 ## Adding a config
 
+Only i386 and x86_64 machines (`uname -m`: `i386` to `i686`, `x86_64`): the tool rejects
+configs for any other architecture. A natively built config says `Linux/x86` in its header
+for both.
+
 1. Start from a config that boots on the machine, and trim or tune it.
 2. Save it as `seed/config-<vendor-model>` and name the machine in the header comment:
    ```
    #
    # Machine: <vendor> <model> (type <machine type>, <CPU>)
-   # Linux/<arch> <version>
+   # Linux/x86 <version>
    #
    ```
 3. Add a row to the table above and a section with its hardware and the

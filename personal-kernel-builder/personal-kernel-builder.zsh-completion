@@ -45,6 +45,10 @@ _personal-kernel-builder() {
 		'--dry-run[print what would change]'
 		'(- *)'{-h,--help}'[show help]'
 	)
+	local -a upstream=(
+		'--upstream[use the latest stable kernel of kernel.org]'
+		'--kernel-version[use this kernel.org release]:version:'
+	)
 	_arguments -C $common '1:command:->command' '*::argument:->argument' && ret=0
 	case $state in
 	command)
@@ -59,14 +63,14 @@ _personal-kernel-builder() {
 				'--builder[user who owns personal.config and builds]:user:_users' \
 				'--config[import this file as personal.config]:config file:_files' && ret=0
 			;;
-		config) _arguments '1:action:(olddefconfig menuconfig)' && ret=0 ;;
+		config) _arguments $upstream '1:action:(olddefconfig menuconfig)' && ret=0 ;;
 		diff)
 			_arguments '1:target:_alternative "targets:target:(default running)" "backups:backup:_pkb_backups"' &&
 				ret=0
 			;;
 		backup) _arguments '1:action:(list)' && ret=0 ;;
 		restore) _arguments '1:backup id:_pkb_backups' && ret=0 ;;
-		build) _arguments '--jobs[parallel make jobs]:jobs:' && ret=0 ;;
+		build) _arguments $upstream '--jobs[parallel make jobs]:jobs:' && ret=0 ;;
 		install)
 			_arguments $common \
 				'(--no-initrd)--initrd[create an initrd]' \
@@ -80,7 +84,8 @@ _personal-kernel-builder() {
 				'(--keep)1:release:_pkb_releases' && ret=0
 			;;
 		adopt) _arguments $common '1:release:_pkb_boot_releases' && ret=0 ;;
-		check | verify | status) _message 'no more arguments' ;;
+		check | status) _arguments $upstream && ret=0 ;;
+		verify) _message 'no more arguments' ;;
 		esac
 		;;
 	esac

@@ -41,7 +41,7 @@ _pkb_command() {
 	for ((i = 1; i < COMP_CWORD; i++)); do
 		word=${COMP_WORDS[i]}
 		case $word in
-		--name | --builder | --config | --jobs | --keep) ((i++)) ;;
+		--name | --builder | --config | --jobs | --keep | --kernel-version) ((i++)) ;;
 		-*) ;;
 		*) echo "$word"; return ;;
 		esac
@@ -53,7 +53,7 @@ _personal_kernel_builder() {
 	case $prev in
 	--config) mapfile -t COMPREPLY < <(compgen -f -- "$cur"); return ;;
 	--builder) mapfile -t COMPREPLY < <(compgen -u -- "$cur"); return ;;
-	--name | --jobs | --keep) return ;;
+	--name | --jobs | --keep | --kernel-version) return ;;
 	esac
 	command=$(_pkb_command)
 	case $command in
@@ -65,11 +65,18 @@ _personal_kernel_builder() {
 		fi
 		;;
 	init) _pkb_words "--name --builder --config --dry-run" ;;
-	config) [[ $prev != config ]] || _pkb_words "olddefconfig menuconfig" ;;
+	config)
+		if [[ $cur == -* ]]; then
+			_pkb_words "--upstream --kernel-version"
+		elif [[ $prev == config ]]; then
+			_pkb_words "olddefconfig menuconfig"
+		fi
+		;;
 	diff) [[ $prev != diff ]] || _pkb_words "default running $(_pkb_backups)" ;;
 	backup) [[ $prev != backup ]] || _pkb_words "list" ;;
 	restore) [[ $prev != restore ]] || _pkb_words "$(_pkb_backups)" ;;
-	build) _pkb_words "--jobs" ;;
+	build) _pkb_words "--jobs --upstream --kernel-version" ;;
+	check | status) _pkb_words "--upstream --kernel-version" ;;
 	install) _pkb_words "--initrd --no-initrd --fix-grub-uuid --force --dry-run" ;;
 	uninstall) _pkb_words "--keep --dry-run $(_pkb_releases)" ;;
 	adopt) _pkb_words "--dry-run $(_pkb_boot_releases)" ;;

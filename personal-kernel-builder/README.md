@@ -1,7 +1,8 @@
 # personal-kernel-builder
 
-Builds a personal kernel from Slackware's `kernel-source` (`/usr/src/linux`) with a
-config kept in `/etc/personal-kernel-builder`, and installs it as GRUB's default entry.
+Builds a personal kernel from Slackware's `kernel-source` (`/usr/src/linux`), or from the
+latest stable release of kernel.org (`--upstream`), with a config kept in
+`/etc/personal-kernel-builder`, and installs it as GRUB's default entry.
 
 - `config`, `build`, `diff`, `check`, `verify` and `status` run without root, as the
   user named in `BUILDER=` (who owns `personal.config` and its backups; no extra group).
@@ -55,6 +56,43 @@ The packaged `personal-kernel-builder.conf` only requires `EFI_STUB=y MODULES=y 
 Add what your machine cannot boot without to `CRITICAL_OPTIONS`, and the modules `verify`
 should find to `VERIFY_MODULES`: the repository README lists both for each seed config.
 
+## Building the latest kernel.org release
+
+`--upstream` builds the latest stable kernel of [kernel.org](https://kernel.org/) instead
+of `/usr/src/linux`; a release candidate is never used. Everything else stays the same:
+
+```
+# as <user>
+personal-kernel-builder config olddefconfig --upstream
+personal-kernel-builder build --upstream
+
+# as root, before rebooting
+personal-kernel-builder install
+```
+
+`--kernel-version 7.3.8` builds that release instead of the latest one (any stable or
+longterm release kernel.org publishes), and `KERNEL_SOURCE=upstream` in the settings makes
+upstream the default, so `--upstream` is not needed. Use the same options for `config` and
+`build`: `build` stops if `personal.config` was not adapted to the sources it gets.
+
+`config` and `build` download `linux-<version>.tar.xz` into
+`/tmp/personal-kernel-builder-<user>/upstream` and unpack it only if all of this holds:
+
+1. `sha256sums.asc` carries a good PGP signature of kernel.org's checksum autosigner.
+2. The SHA-256 of the tarball is the one that signed file lists.
+3. `linux-<version>.tar.sign` is a good PGP signature of the tarball by Linus Torvalds,
+   Greg Kroah-Hartman or Sasha Levin.
+
+The keys come from kernel.org's Web Key Directory into a keyring of the tool (never
+`~/.gnupg`) and count only if their fingerprint is one of those fixed in
+`lib/upstream.sh`, which are the ones <https://www.kernel.org/signature.html> lists. A
+verified tarball is reused until a newer release appears or `/tmp` is wiped; without
+network, the one already downloaded is built. The list of releases is not signed, so a
+latest stable older than the one already downloaded is refused.
+
+Needs `curl`, `gpg` (gnupg2), `xz`, `sha256sum` and `tar`; `check --upstream` looks for
+them. Downloads never run as root.
+
 ## Booting without initrd
 
 With `USE_INITRD=no` (the default) the drivers of the root disk and filesystem must be
@@ -85,6 +123,11 @@ su -c 'make package'      # writes /tmp/personal-kernel-builder-<version>-noarch
 
 Since 1.11 the package installs into `/usr/bin` and `/usr/share/personal-kernel-builder`
 instead of `/usr/local`; `upgradepkg` removes the old files.
+
+To upgrade, rebuild the package and run `upgradepkg` on it as root. Your
+`personal-kernel-builder.conf` is kept, and the packaged one stays next to it as
+`personal-kernel-builder.conf.new` when they differ: `status` names the settings it adds
+(`KERNEL_SOURCE` in 1.12), which work with their defaults until you copy them over.
 
 ## Tests
 

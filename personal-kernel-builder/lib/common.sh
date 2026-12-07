@@ -20,12 +20,19 @@ SLACKWARE_CONFIG=/boot/config
 MIN_FREE_BUILD_MB=6144
 MIN_FREE_BOOT_MB=100
 MIN_FREE_MODULES_MB=512
+# Kernel architectures the tool supports, as the kernel names them (ARCH=); uname -m
+# reports them as i386 to i686 and x86_64. Both build in arch/x86
+SUPPORTED_ARCHS='i386|x86_64'
+# Architecture in a config header: a native build leaves ARCH unset and the kernel then
+# writes "Linux/x86" for both
+CONFIG_ARCHS="x86|$SUPPORTED_ARCHS"
 # Symbols derived from the compiler or forced by the tool: ignored when comparing configs
 IGNORED_SYMBOLS='^CONFIG_(CC_|GCC_|CLANG_|AS_|LD_|RUSTC_|RUST_|BINDGEN_|PAHOLE_|TOOLS_SUPPORT_|LOCALVERSION=|MODULE_SIG_KEY=)'
 
 # Settings: defaults, overridden by CONF_FILE and then by command-line options
 NAME=""
 SRC_DIR=/usr/src/linux
+KERNEL_SOURCE=slackware
 BUILD_ROOT=/tmp
 JOBS=4
 KEEP_BACKUPS=7
@@ -45,6 +52,10 @@ FIX_GRUB_UUID=no
 FORCE=no
 KEEP_KERNELS=""
 IMPORT_CONFIG=""
+# --kernel-version: the upstream release to build instead of the latest stable
+KERNEL_VERSION=""
+# Options to repeat in the commands the messages suggest (" --upstream", say)
+SOURCE_FLAGS=""
 ARGS=()
 CURRENT_STEP=setup
 
@@ -203,7 +214,7 @@ load_conf() {
 		[[ $line =~ ^([A-Z_]+)=(.*)$ ]] || die "$CONF_FILE:$lineno: expected KEY=VALUE"
 		key=${BASH_REMATCH[1]}
 		case $key in
-		NAME | SRC_DIR | BUILD_ROOT | JOBS | KEEP_BACKUPS | KEEP_LOGS | BUILDER | USE_INITRD | \
+		NAME | SRC_DIR | KERNEL_SOURCE | BUILD_ROOT | JOBS | KEEP_BACKUPS | KEEP_LOGS | BUILDER | USE_INITRD | \
 			RESUME_DEV | ROOT_UUID | GRUB_MIN_TIMEOUT | CRITICAL_OPTIONS | VERIFY_MODULES | VERIFY_BATTERY)
 			printf -v "$key" '%s' "$(unquote "${BASH_REMATCH[2]}")"
 			;;
@@ -232,6 +243,10 @@ validate_settings() {
 	[[ -z $KEEP_KERNELS || $KEEP_KERNELS =~ ^[1-9][0-9]*$ ]] || die "--keep must be a positive number"
 	[[ $USE_INITRD == yes || $USE_INITRD == no ]] || die "USE_INITRD must be yes or no"
 	[[ $VERIFY_BATTERY == yes || $VERIFY_BATTERY == no ]] || die "VERIFY_BATTERY must be yes or no"
+	[[ $KERNEL_SOURCE == slackware || $KERNEL_SOURCE == upstream ]] ||
+		die "KERNEL_SOURCE must be slackware or upstream"
+	[[ -z $KERNEL_VERSION ]] || valid_kernel_version "$KERNEL_VERSION" ||
+		die "--kernel-version takes a release such as 7.3.8 (never an -rc): $KERNEL_VERSION"
 	[[ $SRC_DIR == /* && $BUILD_ROOT == /* ]] || die "SRC_DIR and BUILD_ROOT must be absolute paths"
 	[[ -z $BUILDER || $BUILDER =~ ^[a-z_][a-z0-9_-]*$ ]] || die "invalid BUILDER '$BUILDER'"
 	[[ $BUILDER != root ]] || die "BUILDER must not be root: builds run without privileges"
@@ -255,6 +270,30 @@ valid_release() {
 # config_value NAME FILE: value of CONFIG_NAME in FILE
 config_value() {
 	sed -n "s/^CONFIG_$1=\"\{0,1\}\([^\"]*\)\"\{0,1\}$/\1/p" "$2"
+}
+
+# config_version FILE: kernel version in the header of FILE ("# Linux/x86 7.3.3 Kernel
+# Configuration"; hand-written headers such as "# Linux/x86 7.2, ..." count too)
+config_version() {
+	sed -nE "/^# Linux\/($CONFIG_ARCHS) ([^ ,]+).*/{s//\2/p;q}" "$1"
+}
+
+# check_config_arch FILE: reject a config whose header names an unsupported architecture
+check_config_arch() {
+	local arch
+	arch=$(sed -nE '/^# Linux\/([^ ]+) .*/{s//\1/p;q}' "$1")
+	[[ -z $arch || $arch =~ ^($CONFIG_ARCHS)$ ]] ||
+		die "$1 is a Linux/$arch config: only i386 and x86_64 are supported"
+}
+
+# check_build_arch: the tool only builds i386 and x86_64 kernels, on such a machine
+check_build_arch() {
+	local machine
+	machine=$(uname -m)
+	[[ $machine =~ ^(x86_64|i[3-6]86)$ ]] ||
+		die "this machine is $machine: only i386 to i686 and x86_64 are supported"
+	[[ -z ${ARCH:-} || $ARCH =~ ^($SUPPORTED_ARCHS)$ ]] ||
+		die "ARCH=$ARCH is not supported: unset it, or use i386 or x86_64"
 }
 
 # set_config_str FILE NAME VALUE: set CONFIG_NAME="VALUE" in FILE
@@ -334,11 +373,6 @@ src_version() {
 		$1 == "SUBLEVEL" { s = $2 } $1 == "EXTRAVERSION" { e = $2 }
 		END { if (v != "") printf "%s.%s.%s%s\n", v, p, s, e }
 	' "$SRC_DIR/Makefile"
-}
-
-# expected_release: release the current sources and NAME produce
-expected_release() {
-	echo "$(src_version)-$NAME"
 }
 
 # check_space PATH MIN_MB: fail if the filesystem holding PATH has less than MIN_MB free

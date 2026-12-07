@@ -8,12 +8,12 @@
                        |-----handy-ruler------------------------------------------------------|
 personal-kernel-builder: personal-kernel-builder (personal kernel build tool)
 personal-kernel-builder:
-personal-kernel-builder: Builds a personal kernel from Slackware's kernel-source with a config
-personal-kernel-builder: kept in /etc/personal-kernel-builder: compiles without root in /tmp,
-personal-kernel-builder: installs kernel and modules as root and makes it GRUB's default.
-personal-kernel-builder: Keeps dated config backups, diffs against Slackware's default
-personal-kernel-builder: config, signs modules with a fresh key per build, and can uninstall.
+personal-kernel-builder: Builds a personal kernel from Slackware's kernel-source, or from the
+personal-kernel-builder: latest stable release of kernel.org (verified by PGP and SHA-256),
+personal-kernel-builder: with a config kept in /etc/personal-kernel-builder: compiles without
+personal-kernel-builder: root in /tmp, installs kernel and modules as root and makes it GRUB's
+personal-kernel-builder: default. Keeps dated config backups, signs modules with a fresh key
+personal-kernel-builder: per build, and can uninstall.
 personal-kernel-builder:
-personal-kernel-builder: Needs: kernel-source, grub, openssl, the kernel build toolchain.
-personal-kernel-builder:
+personal-kernel-builder: Needs: kernel-source or curl+gnupg2+xz, grub, openssl, a toolchain.
 personal-kernel-builder:

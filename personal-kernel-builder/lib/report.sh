@@ -70,6 +70,28 @@ cmd_verify() {
 	info "Verify OK"
 }
 
+# downloaded_upstream: verified kernel.org tarballs in the current user's build directory
+downloaded_upstream() {
+	local file found=""
+	for file in "$(work_dir "$(id -un)")"/upstream/linux-*.verified; do
+		[[ -e $file ]] || continue
+		file=${file##*/linux-}
+		found+="${found:+ }${file%.verified}"
+	done
+	echo "${found:-none}"
+}
+
+# report_new_settings: after a package upgrade, name the settings of CONF_FILE.new that
+# CONF_FILE lacks (they work with their defaults until the admin merges them)
+report_new_settings() {
+	[[ -f $CONF_FILE && -f $CONF_FILE.new ]] || return 0
+	local missing
+	missing=$(comm -13 <(sed -n 's/^\([A-Z_]*\)=.*/\1/p' "$CONF_FILE" | sort -u) \
+		<(sed -n 's/^\([A-Z_]*\)=.*/\1/p' "$CONF_FILE.new" | sort -u) | paste -sd' ')
+	[[ -z $missing ]] ||
+		info "New settings in $CONF_FILE.new, not in $CONF_FILE (defaults apply): $missing"
+}
+
 # cmd_status: sources, configs, builds, installed kernels and GRUB's default at a glance
 cmd_status() {
 	CURRENT_STEP=status
@@ -77,10 +99,16 @@ cmd_status() {
 	local running top release marks stage
 	running=$(uname -r)
 	top=$(grub_top_level_release)
-	info "Name: -$NAME (next release: $(expected_release))"
-	info "Sources: $SRC_DIR -> $(readlink -f -- "$SRC_DIR")"
+	release=$(expected_release)
+	info "Name: -$NAME (next release: ${release:-the latest stable from kernel.org})"
+	if [[ $KERNEL_SOURCE == upstream ]]; then
+		info "Sources: kernel.org, ${KERNEL_VERSION:-latest stable} (downloaded: $(downloaded_upstream))"
+	else
+		info "Sources: $SRC_DIR -> $(readlink -f -- "$SRC_DIR")"
+	fi
+	report_new_settings
 	if [[ -f $PERSONAL_CFG ]]; then
-		info "personal.config: $(sed -n 's/^# \(Linux\/x86 .*\) Kernel Configuration$/\1/p' "$PERSONAL_CFG")"
+		info "personal.config: made for Linux $(config_version "$PERSONAL_CFG")"
 	else
 		warn "$PERSONAL_CFG missing: run '$PROG init' as root"
 	fi

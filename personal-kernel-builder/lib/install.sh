@@ -17,6 +17,7 @@ cmd_install() {
 	check_snapshot "$release"
 	grub_preflight
 	check_space "$BOOT_DIR" "$MIN_FREE_BOOT_MB"
+	check_space "$MODULES_DIR" "$(modules_space_mb "$release")"
 	install_files "$release"
 	if [[ $USE_INITRD == yes ]]; then
 		make_initrd "$release"
@@ -100,19 +101,54 @@ check_snapshot() {
 	[[ -d $SNAPSHOT/lib/modules/$release/kernel ]] || die "missing modules in the stage"
 }
 
-# install_files RELEASE: modules into /lib/modules, kernel files into /boot
+# modules_space_mb RELEASE: free space (MiB) the staged modules need, with some margin
+modules_space_mb() {
+	local size
+	size=$(du -sm -- "$SNAPSHOT/lib/modules/$1" | cut -f1)
+	echo $((size + 16))
+}
+
+# install_files RELEASE: modules into /lib/modules, kernel files into /boot. Everything
+# is copied under a temporary name and renamed at the end, so a copy that fails half way
+# (disk full) leaves what was installed untouched
 install_files() {
 	local release=$1 file
 	owned_by_package "boot/vmlinuz-$release" && die "$BOOT_DIR/vmlinuz-$release belongs to a Slackware package"
 	[[ $release != "$(uname -r)" ]] || warn "replacing the modules of the running kernel: it cannot load modules until you reboot"
 	info "Installing modules into $MODULES_DIR/$release"
-	run rm -rf -- "$MODULES_DIR/$release"
-	run cp -dR --preserve=mode,timestamps -- "$SNAPSHOT/lib/modules/$release" "$MODULES_DIR/"
+	install_modules "$release"
 	run depmod -a "$release"
 	info "Installing kernel files into $BOOT_DIR"
+	# Dot files: grub-mkconfig only lists vmlinuz-*
 	for file in vmlinuz System.map config; do
-		run cp --preserve=mode,timestamps -- "$SNAPSHOT/boot/$file-$release" "$BOOT_DIR/"
+		run cp --preserve=mode,timestamps -- "$SNAPSHOT/boot/$file-$release" "$BOOT_DIR/.$file-$release.pkb-new" ||
+			abort_install "$release" "could not copy $file-$release into $BOOT_DIR"
 	done
+	for file in vmlinuz System.map config; do
+		run mv -f -- "$BOOT_DIR/.$file-$release.pkb-new" "$BOOT_DIR/$file-$release"
+	done
+}
+
+# install_modules RELEASE: replace MODULES_DIR/RELEASE with the staged modules
+install_modules() {
+	local release=$1
+	local new=$MODULES_DIR/$release.pkb-new old=$MODULES_DIR/$release.pkb-old
+	run rm -rf -- "$new" "$old"
+	run cp -dR --preserve=mode,timestamps -- "$SNAPSHOT/lib/modules/$release" "$new" ||
+		abort_install "$release" "could not copy the modules into $MODULES_DIR"
+	[[ ! -e $MODULES_DIR/$release ]] || run mv -- "$MODULES_DIR/$release" "$old"
+	run mv -- "$new" "$MODULES_DIR/$release"
+	run rm -rf -- "$old"
+}
+
+# abort_install RELEASE MESSAGE: drop the temporary copies of a failed install and stop
+abort_install() {
+	local file
+	rm -rf -- "$MODULES_DIR/$1.pkb-new"
+	for file in vmlinuz System.map config; do
+		rm -f -- "$BOOT_DIR/.$file-$1.pkb-new"
+	done
+	die "$2: nothing was replaced"
 }
 
 # make_initrd RELEASE: /boot/initrd-RELEASE.img with Slackware's mkinitrd
@@ -141,10 +177,13 @@ remove_initrd() {
 
 # register_release RELEASE HOW: record RELEASE so uninstall may remove it later
 register_release() {
+	local name=$NAME
+	# An adopted kernel may carry another name; names may contain hyphens
+	[[ $1 == *"-$NAME" ]] || name=${1#*-}
 	info "Registering $1 in $STATE_DIR"
 	run install -d -m 0755 "$STATE_DIR"
 	if [[ $DRY_RUN == no ]]; then
-		printf 'release=%s\nname=%s\n%s=%s\n' "$1" "${1##*-}" "$2" "$(date '+%F %T')" >"$STATE_DIR/$1.info"
+		printf 'release=%s\nname=%s\n%s=%s\n' "$1" "$name" "$2" "$(date '+%F %T')" >"$STATE_DIR/$1.info"
 	fi
 }
 
